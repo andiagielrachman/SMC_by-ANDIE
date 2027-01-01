@@ -1,0 +1,12 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Generated signal outputs (keep sample inputs)
+examples/*_output.csv
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

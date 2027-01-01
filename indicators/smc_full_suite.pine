@@ -1,0 +1,274 @@
+//@version=5
+// ============================================================
+// SMC Full Suite - Smart Money Concepts
+// Components: Order Block, BOS/CHoCH, FVG, Liquidity (EQH/EQL),
+//             Premium/Discount
+// Place on any chart. Works in overlay mode.
+// ============================================================
+indicator(title="SMC Full Suite", shorttitle="SMC", overlay=true,
+          max_labels_count=300, max_lines_count=500)
+
+// ------------------------------------------------------------
+// INPUTS
+// ------------------------------------------------------------
+i_swingLen  = input.int(5,        "Swing Length",          minval=2)
+i_obBody    = input.float(0.4,    "OB Min Body Ratio",     minval=0.0, maxval=1.0)
+i_fvgThresh = input.float(0.0,    "FVG Min Gap (points)",  minval=0.0)
+i_liqTol    = input.float(0.001,  "Liquidity Tolerance",   minval=0.0)
+i_liqLen    = input.int(3,        "Liquidity Group Len",   minval=2,  maxval=10)
+i_pdEma     = input.bool(true,    "Premium/Discount = EMA", true)
+i_pdRange    = input.bool(false,  "Premium/Discount = Range Midpoint")
+i_pdLen     = input.int(200,      "EMA / Range Length",    minval=10)
+i_showOB    = input.bool(true,    "Show Order Blocks")
+i_showFVG   = input.bool(true,    "Show FVG")
+i_showBOS   = input.bool(true,    "Show BOS / CHoCH")
+i_showLiq   = input.bool(true,    "Show Liquidity")
+i_showPD    = input.bool(true,    "Show Premium/Discount")
+
+// ------------------------------------------------------------
+// STATE
+// ------------------------------------------------------------
+var line[]   obLines   = []
+var label[]  obLabels  = []
+var line[]   fvgLines  = []
+var label[]  fvgLabels = []
+var line[]   bosLines  = []
+var label[]  bosLabels = []
+var line[]   liqLines  = []
+var label[]  liqLabels  = []
+
+var float lastSH    = 0.0
+var int   lastSHIdx = 0
+var float lastSL    = 0.0
+var int   lastSLIdx = 0
+var int   structure = 0   // +1 up, -1 down, 0 unknown
+
+var float[] recentSH = array.new<float>()
+var int[]   recentSHIdx = array.new<int>()
+var float[] recentSL = array.new<float>()
+var int[]   recentSLIdx = array.new<int>()
+
+var bool signal = false
+
+// ------------------------------------------------------------
+// SWING HIGH / LOW
+// ------------------------------------------------------------
+sh = high[i_swingLen] > high[i_swingLen - 1] and high[i_swingLen] > high[i_swingLen + 1]
+sl = low[i_swingLen]  < low[i_swingLen - 1]  and low[i_swingLen]  < low[i_swingLen + 1]
+
+// ------------------------------------------------------------
+// ORDER BLOCK
+// A bullish OB = last bearish candle before a strong bullish impulse.
+// A bearish OB = last bullish candle before a strong bearish impulse.
+// ------------------------------------------------------------
+bullOB = false
+bearOB = false
+if i_showOB
+    rng = math.max(high - low, 1e-10)
+    bullImpulse = close > open and (close - open) / rng >= i_obBody
+    bearImpulse = close < open and (open - close) / rng >= i_obBody
+    priorBearish = open[1] > close[1]
+    priorBullish = open[1] < close[1]
+
+    if bullImpulse and priorBearish
+        bullOB := true
+        li = line.new(bar_index - 1, open[1], bar_index - 1, close[1],
+                      color=color.green, width=3, style=line.style_solid)
+        la = label.new(bar_index - 1, low[1], "BULL OB",
+                       color=color.green, textcolor=color.white,
+                       style=label.style_label_left)
+        array.push(obLines, li)
+        array.push(obLabels, la)
+    if bearImpulse and priorBullish
+        bearOB := true
+        li = line.new(bar_index - 1, close[1], bar_index - 1, open[1],
+                      color=color.red, width=3, style=line.style_solid)
+        la = label.new(bar_index - 1, high[1], "BEAR OB",
+                       color=color.red, textcolor=color.white,
+                       style=label.style_label_right)
+        array.push(obLines, li)
+        array.push(obLabels, la)
+
+    if array.size(obLines) > 300
+        array.remove(obLines, 0)
+        array.remove(obLabels, 0)
+
+// ------------------------------------------------------------
+// FVG (Fair Value Gap)
+// Bullish FVG: middle candle's low is above both neighbours -> gap below.
+// Bearish FVG: middle candle's high is below both neighbours -> gap above.
+// ------------------------------------------------------------
+fvgBull = low[1] > low[0] and low[1] > low[2]
+fvgBear = high[1] < high[0] and high[1] < high[2]
+if i_showFVG
+    if fvgBull
+        gap = low[1] - math.min(low[0], low[2])
+        if gap > i_fvgThresh
+            bottom = math.min(low[0], low[2])
+            li = line.new(bar_index - 1, bottom, bar_index - 1, low[1],
+                          color=color.new(color.green, 55), width=1,
+                          style=line.style_solid)
+            la = label.new(bar_index - 1, low[1], "FVG",
+                           color=color.new(color.green, 55),
+                           textcolor=color.white, style=label.style_label_left)
+            array.push(fvgLines, li)
+            array.push(fvgLabels, la)
+    if fvgBear
+        gap = math.max(high[0], high[2]) - high[1]
+        if gap > i_fvgThresh
+            top = math.max(high[0], high[2])
+            li = line.new(bar_index - 1, high[1], bar_index - 1, top,
+                          color=color.new(color.red, 55), width=1,
+                          style=line.style_solid)
+            la = label.new(bar_index - 1, high[1], "FVG",
+                           color=color.new(color.red, 55),
+                           textcolor=color.white, style=label.style_label_right)
+            array.push(fvgLines, li)
+            array.push(fvgLabels, la)
+
+    if array.size(fvgLines) > 300
+        array.remove(fvgLines, 0)
+        array.remove(fvgLabels, 0)
+
+// ------------------------------------------------------------
+// BOS / CHoCH
+// BOS: close breaks the last significant swing high/low.
+// CHoCH: the break that reverses the prior market structure.
+// ------------------------------------------------------------
+if i_showBOS
+    if sh
+        if lastSHIdx == 0 or bar_index > lastSHIdx
+            lastSH    := high[i_swingLen]
+            lastSHIdx := bar_index - i_swingLen
+    if sl
+        if lastSLIdx == 0 or bar_index > lastSLIdx
+            lastSL    := low[i_swingLen]
+            lastSLIdx := bar_index - i_swingLen
+
+    bosBull = lastSHIdx > 0 and close > lastSH
+    bosBear = lastSLIdx > 0 and close < lastSL
+
+    if bosBull
+        ch = structure == -1
+        li = line.new(lastSHIdx, lastSH, bar_index, lastSH,
+                      color=color.blue, width=2, style=line.style_solid)
+        array.push(bosLines, li)
+        array.push(bosLabels, label.new(bar_index, high,
+                         ch ? "CHoCH" : "BOS",
+                         color=ch ? color.purple : color.blue,
+                         textcolor=color.white, style=label.style_label_up))
+        structure := 1
+        signal := true
+    if bosBear
+        ch = structure == 1
+        li = line.new(lastSLIdx, lastSL, bar_index, lastSL,
+                      color=color.orange, width=2, style=line.style_solid)
+        array.push(bosLines, li)
+        array.push(bosLabels, label.new(bar_index, low,
+                         ch ? "CHoCH" : "BOS",
+                         color=ch ? color.purple : color.orange,
+                         textcolor=color.white, style=label.style_label_down))
+        structure := -1
+        signal := true
+
+    if array.size(bosLines) > 300
+        array.remove(bosLines, 0)
+        array.remove(bosLabels, 0)
+
+// ------------------------------------------------------------
+// LIQUIDITY (Equal Highs / Equal Lows)
+// Two swing highs/lows within tolerance -> liquidity pool.
+// ------------------------------------------------------------
+if i_showLiq
+    if sh
+        array.push(recentSH, high[i_swingLen])
+        array.push(recentSHIdx, bar_index - i_swingLen)
+    if sl
+        array.push(recentSL, low[i_swingLen])
+        array.push(recentSLIdx, bar_index - i_swingLen)
+
+    if array.size(recentSH) > i_liqLen * 3
+        array.remove(recentSH, 0)
+        array.remove(recentSHIdx, 0)
+    if array.size(recentSL) > i_liqLen * 3
+        array.remove(recentSL, 0)
+        array.remove(recentSLIdx, 0)
+
+    eqh = false
+    eql = false
+    eqhVal = 0.0
+    eqlVal = 0.0
+    if array.size(recentSH) >= 2
+        a = array.get(recentSH, array.size(recentSH) - 1)
+        b = array.get(recentSH, array.size(recentSH) - 2)
+        if math.abs(a - b) <= i_liqTol
+            eqh := true
+            eqhVal := a
+    if array.size(recentSL) >= 2
+        a = array.get(recentSL, array.size(recentSL) - 1)
+        b = array.get(recentSL, array.size(recentSL) - 2)
+        if math.abs(a - b) <= i_liqTol
+            eql := true
+            eqlVal := a
+
+    if eqh
+        li = line.new(bar_index, eqhVal, bar_index, eqhVal,
+                      color=color.teal, width=1, style=line.style_dashed)
+        array.push(liqLines, li)
+        array.push(liqLabels, label.new(bar_index, eqhVal, "EQH",
+                         color=color.teal, textcolor=color.white,
+                         style=label.style_label_up))
+    if eql
+        li = line.new(bar_index, eqlVal, bar_index, eqlVal,
+                      color=color.new(color.orange, 70), width=1,
+                      style=line.style_dashed)
+        array.push(liqLines, li)
+        array.push(liqLabels, label.new(bar_index, eqlVal, "EQL",
+                         color=color.new(color.orange, 70),
+                         textcolor=color.white, style=label.style_label_down))
+
+    if array.size(liqLines) > 300
+        array.remove(liqLines, 0)
+        array.remove(liqLabels, 0)
+
+// ------------------------------------------------------------
+// PREMIUM / DISCOUNT
+// Price above the reference level = Premium, below = Discount.
+// ------------------------------------------------------------
+pdLevel = i_pdEma ? ta.ema(close, i_pdLen) :
+          (ta.highest(high, i_pdLen) + ta.lowest(low, i_pdLen)) / 2
+
+if i_showPD
+    plot(pdLevel, color=color.new(color.blue, 70), linewidth=2,
+         title="PD Level")
+    premium = close > pdLevel
+    discount = close < pdLevel
+    pbg = premium ? color.new(color.green, 75) :
+          discount ? color.new(color.red, 75) : color.new(color.gray, 75)
+    bgcolor(pbg)
+
+// ------------------------------------------------------------
+// MARKERS ON CHART
+// ------------------------------------------------------------
+if bullOB
+    plotshape.new(bar_index - 1, low[1], title="BULL OB",
+                  style=plotshape.style_triangleup, color=color.green,
+                  text="OB", textcolor=color.white)
+if bearOB
+    plotshape.new(bar_index - 1, high[1], title="BEAR OB",
+                  style=plotshape.style_triangledown, color=color.red,
+                  text="OB", textcolor=color.white)
+if i_showFVG and fvgBull
+    plotshape.new(bar_index - 1, low[1], title="BULL FVG",
+                  style=plotshape.style_circle, color=color.new(color.green, 60),
+                  text="FVG", textcolor=color.white)
+if i_showFVG and fvgBear
+    plotshape.new(bar_index - 1, high[1], title="BEAR FVG",
+                  style=plotshape.style_circle, color=color.new(color.red, 60),
+                  text="FVG", textcolor=color.white)
+
+// ------------------------------------------------------------
+// ALERT
+// ------------------------------------------------------------
+alertcondition(condition = signal, title = "SMC Signal",
+               message = "SMC BOS/CHoCH signal on {{ticker}} {{time}}")
